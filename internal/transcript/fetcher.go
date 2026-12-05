@@ -171,7 +171,7 @@ func extractVideoID(url string) (string, error) {
 // languages (highest priority first) that the video has captions for.
 func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, []TranscriptResponse, error) {
 	if len(languages) == 0 {
-		return "", nil, errors.New("at least one language code is required")
+		return "", nil, ErrNoLanguages
 	}
 
 	// 1. Extract video ID

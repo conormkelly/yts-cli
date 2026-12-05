@@ -28,7 +28,7 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 
 		langs, err := transcript.ParseLanguages(languages)
 		if err != nil {
-			return fmt.Errorf("invalid --lang: %v", err)
+			return fmt.Errorf("invalid --lang: %w", err)
 		}
 
 		// Initialize transcript fetcher
@@ -37,7 +37,7 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 		// Fetch transcript
 		title, rawTranscript, err := fetcher.Fetch(videoURL, langs)
 		if err != nil {
-			return fmt.Errorf("failed to fetch transcript: %v", err)
+			return fmt.Errorf("failed to fetch transcript: %w", err)
 		}
 
 		fmt.Printf("\nTitle: %s\n\n", title)
@@ -60,13 +60,13 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 			// Get configuration for formatted output
 			cfg, err := config.GetConfig()
 			if err != nil {
-				return fmt.Errorf("failed to get config: %v", err)
+				return fmt.Errorf("failed to get config: %w", err)
 			}
 
 			// Initialize LLM client
 			llmClient, err := llm.NewProvider(cfg)
 			if err != nil {
-				return fmt.Errorf("failed to initialize provider: %v", err)
+				return fmt.Errorf("failed to initialize provider: %w", err)
 			}
 
 			// Format transcript using streaming
@@ -81,7 +81,7 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 				},
 			)
 			if err != nil {
-				return fmt.Errorf("failed to format transcript: %v", err)
+				return fmt.Errorf("failed to format transcript: %w", err)
 			}
 			// Add a newline at the end of the stream
 			formattedTranscript.WriteString("\n")
@@ -99,11 +99,11 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 			// Ensure directory exists
 			outputDir := filepath.Dir(outputPath)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
-				return fmt.Errorf("failed to create output directory: %v", err)
+				return fmt.Errorf("failed to create output directory: %w", err)
 			}
 
 			if err := os.WriteFile(outputPath, []byte(finalOutput), 0644); err != nil {
-				return fmt.Errorf("failed to write output file: %v", err)
+				return fmt.Errorf("failed to write output file: %w", err)
 			}
 			fmt.Printf("\nTranscript saved to %s\n", outputPath)
 		}

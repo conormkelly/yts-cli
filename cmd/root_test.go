@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/conormkelly/yts-cli/internal/transcript"
 )
 
 // executeIsolated runs the root command with args, pointing the user config
@@ -57,5 +60,17 @@ func TestArgumentErrorStillPrintsUsage(t *testing.T) {
 	}
 	if strings.Contains(out, "Error:") {
 		t.Errorf("expected cobra not to print the error itself, got:\n%s", out)
+	}
+}
+
+func TestCommandErrorsKeepTheUnderlyingErrorForErrorsIs(t *testing.T) {
+	for _, args := range [][]string{
+		{"transcript", "--lang", " ", "https://youtu.be/Dpx-Us_J-EI"},
+		{"--lang", " ", "https://youtu.be/Dpx-Us_J-EI"},
+	} {
+		_, err := executeIsolated(t, args...)
+		if !errors.Is(err, transcript.ErrNoLanguages) {
+			t.Errorf("args %q: expected error wrapping transcript.ErrNoLanguages, got %v", args, err)
+		}
 	}
 }

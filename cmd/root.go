@@ -45,13 +45,13 @@ var rootCmd = &cobra.Command{
 
 		langs, err := transcript.ParseLanguages(languages)
 		if err != nil {
-			return fmt.Errorf("invalid --lang: %v", err)
+			return fmt.Errorf("invalid --lang: %w", err)
 		}
 
 		// Get configuration
 		cfg, err := config.GetConfig()
 		if err != nil {
-			return fmt.Errorf("failed to get config: %v", err)
+			return fmt.Errorf("failed to get config: %w", err)
 		}
 
 		// Initialize transcript fetcher
@@ -60,13 +60,13 @@ var rootCmd = &cobra.Command{
 		// Initialize LLM client using config
 		llmClient, err := llm.NewProvider(cfg)
 		if err != nil {
-			return fmt.Errorf("failed to initialize llm client: %v", err)
+			return fmt.Errorf("failed to initialize llm client: %w", err)
 		}
 
 		// Fetch transcript
 		title, transcript, err := fetcher.Fetch(videoURL, langs)
 		if err != nil {
-			return fmt.Errorf("failed to fetch transcript: %v", err)
+			return fmt.Errorf("failed to fetch transcript: %w", err)
 		}
 
 		fmt.Printf("\nTitle: %s\n\n", title)
@@ -108,7 +108,7 @@ var rootCmd = &cobra.Command{
 			response.WriteString(chunk)
 		})
 		if err != nil {
-			return fmt.Errorf("failed to generate %s: %v", mode, err)
+			return fmt.Errorf("failed to generate %s: %w", mode, err)
 		}
 		// Add newline
 		response.WriteString("\n")
@@ -124,7 +124,7 @@ var rootCmd = &cobra.Command{
 			// Ensure directory exists
 			outputDir := filepath.Dir(outputPath)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
-				return fmt.Errorf("failed to create output directory: %v", err)
+				return fmt.Errorf("failed to create output directory: %w", err)
 			}
 
 			// Create output content based on mode
@@ -138,7 +138,7 @@ var rootCmd = &cobra.Command{
 			}
 
 			if err := os.WriteFile(outputPath, []byte(outputContent), 0644); err != nil {
-				return fmt.Errorf("failed to write output file: %v", err)
+				return fmt.Errorf("failed to write output file: %w", err)
 			}
 
 			// Use cases.Title instead of strings.Title

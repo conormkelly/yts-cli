@@ -60,7 +60,7 @@ var setCmd = &cobra.Command{
 
 		// Save the configuration
 		if err := viper.WriteConfig(); err != nil {
-			return fmt.Errorf("failed to save configuration: %v", err)
+			return fmt.Errorf("failed to save configuration: %w", err)
 		}
 
 		return nil

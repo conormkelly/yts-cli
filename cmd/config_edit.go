@@ -17,7 +17,7 @@ var editCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		configDir, err := os.UserConfigDir()
 		if err != nil {
-			return fmt.Errorf("failed to get config directory: %v", err)
+			return fmt.Errorf("failed to get config directory: %w", err)
 		}
 
 		configPath := filepath.Join(configDir, "yts", "config.json")
@@ -26,7 +26,7 @@ var editCmd = &cobra.Command{
 		if !fileExists(configPath) {
 			// Initialize with defaults if it doesn't exist
 			if err := initializeConfig(configPath); err != nil {
-				return fmt.Errorf("failed to initialize config: %v", err)
+				return fmt.Errorf("failed to initialize config: %w", err)
 			}
 		}
 
@@ -75,12 +75,12 @@ func initializeConfig(path string) error {
 	// Ensure directory exists
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create config directory: %v", err)
+		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
 	// Write default config if it doesn't exist
 	if err := viper.SafeWriteConfigAs(path); err != nil {
-		return fmt.Errorf("failed to write default config: %v", err)
+		return fmt.Errorf("failed to write default config: %w", err)
 	}
 
 	return nil

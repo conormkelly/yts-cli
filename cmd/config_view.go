@@ -16,12 +16,12 @@ var viewCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.GetConfig()
 		if err != nil {
-			return fmt.Errorf("failed to get config: %v", err)
+			return fmt.Errorf("failed to get config: %w", err)
 		}
 
 		configDir, err := os.UserConfigDir()
 		if err != nil {
-			return fmt.Errorf("failed to get config directory: %v", err)
+			return fmt.Errorf("failed to get config directory: %w", err)
 		}
 		configPath := filepath.Join(configDir, "yts", "config.json")
 

@@ -46,6 +46,9 @@ func selectTrack(videoID string, tracks []CaptionTrack, languages []string) (Cap
 	return CaptionTrack{}, notFound
 }
 
+// ErrNoLanguages means no language code was given to try.
+var ErrNoLanguages = errors.New("at least one language code is required")
+
 // ParseLanguages normalises a user-supplied list of language codes, trimming
 // whitespace and dropping empty entries. It errors if nothing usable remains,
 // because an empty preference list can never match a track.
@@ -57,7 +60,7 @@ func ParseLanguages(raw []string) ([]string, error) {
 		}
 	}
 	if len(languages) == 0 {
-		return nil, errors.New("at least one language code is required")
+		return nil, ErrNoLanguages
 	}
 	return languages, nil
 }
