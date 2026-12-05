@@ -9,6 +9,8 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -80,6 +82,15 @@ func (e ErrEmptyTranscript) Error() string {
 	return fmt.Sprintf("the %s caption track for video %s is empty", e.LanguageCode, e.VideoID)
 }
 
+// ErrConsentCookieFailed means YouTube served its cookie consent page and
+// accepting it did not work: the page had no consent value, or it came back
+// again after the consent cookie was set.
+type ErrConsentCookieFailed struct{ VideoID string }
+
+func (e ErrConsentCookieFailed) Error() string {
+	return fmt.Sprintf("failed to accept YouTube's cookie consent page for video %s", e.VideoID)
+}
+
 // checkStatus turns an HTTP error response into ErrIPBlocked (429) or
 // ErrYouTubeRequestFailed (any other non-2xx status).
 func checkStatus(resp *http.Response, videoID string) error {
@@ -140,18 +151,26 @@ type TranscriptFetcher struct {
 	youtubeURL string
 }
 
-func NewTranscriptFetcher() *TranscriptFetcher {
-	return &TranscriptFetcher{
-		httpClient: &http.Client{
-			// Covers the whole exchange including the body, and a long
-			// video's caption track can take several seconds to arrive.
-			Timeout: 30 * time.Second,
-		},
-		youtubeURL: "https://www.youtube.com",
-	}
+func NewTranscriptFetcher() (*TranscriptFetcher, error) {
+	return newFetcher(&http.Client{
+		// Covers the whole exchange including the body, and a long
+		// video's caption track can take several seconds to arrive.
+		Timeout: 30 * time.Second,
+	}, "https://www.youtube.com")
 }
 
-func extractVideoID(url string) (string, error) {
+// newFetcher gives client a cookie jar, so a consent cookie set while
+// fetching the watch page is sent on every later request to YouTube.
+func newFetcher(client *http.Client, youtubeURL string) (*TranscriptFetcher, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cookie jar: %w", err)
+	}
+	client.Jar = jar
+	return &TranscriptFetcher{httpClient: client, youtubeURL: youtubeURL}, nil
+}
+
+func extractVideoID(videoURL string) (string, error) {
 	patterns := []string{
 		`(?:v=|\/)([0-9A-Za-z_-]{11}).*`,
 		`(?:youtu\.be\/)([0-9A-Za-z_-]{11})`,
@@ -159,12 +178,12 @@ func extractVideoID(url string) (string, error) {
 
 	for _, pattern := range patterns {
 		re := regexp.MustCompile(pattern)
-		if matches := re.FindStringSubmatch(url); len(matches) > 1 {
+		if matches := re.FindStringSubmatch(videoURL); len(matches) > 1 {
 			return matches[1], nil
 		}
 	}
 
-	return "", fmt.Errorf("could not extract video ID from URL: %s", url)
+	return "", fmt.Errorf("could not extract video ID from URL: %s", videoURL)
 }
 
 // Fetch returns the video's title and its transcript in the first of
@@ -181,32 +200,12 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 	}
 
 	// 2. Fetch video page to get title and API key
-	watchURL := fmt.Sprintf("%s/watch?v=%s", f.youtubeURL, videoID)
-	req, err := http.NewRequest("GET", watchURL, nil)
+	htmlBody, err := f.fetchVideoHTML(videoID)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Add headers to mimic browser request
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-
-	resp, err := f.httpClient.Do(req)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to fetch video page: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp, videoID); err != nil {
 		return "", nil, err
 	}
 
-	// 3. Read and parse HTML
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	htmlBody := string(body)
+	// 3. Parse HTML
 
 	// Extract title
 	title, err := extractTitle(htmlBody)
@@ -248,6 +247,81 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 	}
 
 	return title, transcript, nil
+}
+
+// consentFormAction marks YouTube's cookie consent page, served in place of
+// the watch page to visitors from some regions (the EU among them).
+const consentFormAction = `action="https://consent.youtube.com/s"`
+
+var consentValuePattern = regexp.MustCompile(`name="v" value="(.*?)"`)
+
+// fetchVideoHTML returns the watch page HTML. If YouTube serves its cookie
+// consent page instead, it accepts consent the way youtube-transcript-api
+// does, by setting CONSENT=YES+<v> from the form's hidden v field, and asks
+// for the watch page once more.
+func (f *TranscriptFetcher) fetchVideoHTML(videoID string) (string, error) {
+	page, err := f.fetchWatchPage(videoID)
+	if err != nil || !strings.Contains(page, consentFormAction) {
+		return page, err
+	}
+
+	if err := f.acceptConsent(page, videoID); err != nil {
+		return "", err
+	}
+	page, err = f.fetchWatchPage(videoID)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(page, consentFormAction) {
+		return "", &ErrConsentCookieFailed{VideoID: videoID}
+	}
+	return page, nil
+}
+
+func (f *TranscriptFetcher) acceptConsent(consentPage, videoID string) error {
+	match := consentValuePattern.FindStringSubmatch(consentPage)
+	if match == nil {
+		return &ErrConsentCookieFailed{VideoID: videoID}
+	}
+	youtubeURL, err := url.Parse(f.youtubeURL)
+	if err != nil {
+		return fmt.Errorf("invalid YouTube URL %q: %w", f.youtubeURL, err)
+	}
+	// A host-only cookie is enough: the watch page, InnerTube API and caption
+	// tracks are all served from the same host.
+	f.httpClient.Jar.SetCookies(youtubeURL, []*http.Cookie{{
+		Name:  "CONSENT",
+		Value: "YES+" + match[1],
+		Path:  "/",
+	}})
+	return nil
+}
+
+func (f *TranscriptFetcher) fetchWatchPage(videoID string) (string, error) {
+	watchURL := fmt.Sprintf("%s/watch?v=%s", f.youtubeURL, videoID)
+	req, err := http.NewRequest("GET", watchURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Add headers to mimic browser request
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+
+	resp, err := f.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch video page: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, videoID); err != nil {
+		return "", err
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read video page: %w", err)
+	}
+	return string(body), nil
 }
 
 func extractTitle(htmlText string) (string, error) {
@@ -299,8 +373,8 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 	}
 
 	// Make POST request to InnerTube API
-	url := fmt.Sprintf("%s/youtubei/v1/player?key=%s", f.youtubeURL, apiKey)
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
+	playerURL := fmt.Sprintf("%s/youtubei/v1/player?key=%s", f.youtubeURL, apiKey)
+	req, err := http.NewRequest("POST", playerURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create InnerTube request: %w", err)
 	}
@@ -332,13 +406,13 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 // with an empty 200 response.
 func (f *TranscriptFetcher) fetchCaptionTrack(videoID string, track CaptionTrack) ([]TranscriptResponse, error) {
 	// Remove &fmt=srv3 from the URL as the Python library does
-	url := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
+	captionURL := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
 	// Tracks marked exp=xpe need a PO token and come back empty without one.
-	if strings.Contains(url, "&exp=xpe") {
+	if strings.Contains(captionURL, "&exp=xpe") {
 		return nil, &ErrPoTokenRequired{VideoID: videoID}
 	}
 
-	resp, err := f.httpClient.Get(url)
+	resp, err := f.httpClient.Get(captionURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download caption track: %w", err)
 	}

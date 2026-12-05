@@ -55,7 +55,10 @@ var rootCmd = &cobra.Command{
 		}
 
 		// Initialize transcript fetcher
-		fetcher := transcript.NewTranscriptFetcher()
+		fetcher, err := transcript.NewTranscriptFetcher()
+		if err != nil {
+			return fmt.Errorf("failed to initialize transcript fetcher: %w", err)
+		}
 
 		// Initialize LLM client using config
 		llmClient, err := llm.NewProvider(cfg)

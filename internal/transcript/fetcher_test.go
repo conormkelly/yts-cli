@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -22,7 +23,25 @@ type fakeYouTube struct {
 	captionBody                              string
 	captionQuery                             string // extra query appended to each caption baseUrl
 	captionHits                              atomic.Int32
+
+	// consentPages is how many watch-page requests get the cookie consent
+	// page before the real page; -1 means every request does.
+	consentPages int
+	// consentPage overrides the consent page body.
+	consentPage string
+	watchHits   atomic.Int32
+
+	mu      sync.Mutex
+	cookies []string // Cookie header of every request, in order
 }
+
+const consentValue = "cb.20210328-17-p0.de+FX+119"
+
+const consentPageHTML = `<html><title>Before you continue to YouTube</title>` +
+	`<form action="https://consent.youtube.com/s" method="POST">` +
+	`<input type="hidden" name="gl" value="DE">` +
+	`<input type="hidden" name="v" value="` + consentValue + `">` +
+	`<button>Accept all</button></form></html>`
 
 func (f *fakeYouTube) start(t *testing.T) *TranscriptFetcher {
 	t.Helper()
@@ -33,6 +52,15 @@ func (f *fakeYouTube) start(t *testing.T) *TranscriptFetcher {
 	var srv *httptest.Server
 
 	mux.HandleFunc("/watch", func(w http.ResponseWriter, r *http.Request) {
+		hit := int(f.watchHits.Add(1))
+		if f.consentPages < 0 || hit <= f.consentPages {
+			page := f.consentPage
+			if page == "" {
+				page = consentPageHTML
+			}
+			w.Write([]byte(page))
+			return
+		}
 		if f.watchStatus != 0 {
 			w.WriteHeader(f.watchStatus)
 			return
@@ -73,9 +101,18 @@ func (f *fakeYouTube) start(t *testing.T) *TranscriptFetcher {
 		w.Write([]byte(f.captionBody))
 	})
 
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.cookies = append(f.cookies, r.Header.Get("Cookie"))
+		f.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
-	return &TranscriptFetcher{httpClient: srv.Client(), youtubeURL: srv.URL}
+	fetcher, err := newFetcher(srv.Client(), srv.URL)
+	if err != nil {
+		t.Fatalf("newFetcher: %v", err)
+	}
+	return fetcher
 }
 
 func fetchEnglish(t *testing.T, f *fakeYouTube) (string, []TranscriptResponse, error) {
@@ -193,5 +230,61 @@ func TestFetchReportsRecaptchaPageAsIPBlock(t *testing.T) {
 	var blocked *ErrIPBlocked
 	if !errors.As(err, &blocked) {
 		t.Fatalf("expected *ErrIPBlocked, got %T: %v", err, err)
+	}
+}
+
+func TestFetchAcceptsCookieConsentAndSendsTheCookieOnEveryLaterRequest(t *testing.T) {
+	yt := &fakeYouTube{consentPages: 1}
+
+	_, lines, err := fetchEnglish(t, yt)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(lines) == 0 {
+		t.Fatal("expected transcript lines after accepting consent")
+	}
+
+	// consent page, watch page, player API, caption track
+	if len(yt.cookies) != 4 {
+		t.Fatalf("got %d requests, want 4: %q", len(yt.cookies), yt.cookies)
+	}
+	if yt.cookies[0] != "" {
+		t.Errorf("first request sent cookie %q before consent was given", yt.cookies[0])
+	}
+	for i, cookie := range yt.cookies[1:] {
+		if cookie != "CONSENT=YES+"+consentValue {
+			t.Errorf("request %d sent cookie %q, want %q", i+2, cookie, "CONSENT=YES+"+consentValue)
+		}
+	}
+}
+
+func TestFetchFailsWhenConsentPageKeepsComingBack(t *testing.T) {
+	yt := &fakeYouTube{consentPages: -1}
+
+	_, _, err := fetchEnglish(t, yt)
+
+	var consent *ErrConsentCookieFailed
+	if !errors.As(err, &consent) {
+		t.Fatalf("expected *ErrConsentCookieFailed, got %T: %v", err, err)
+	}
+	if hits := yt.watchHits.Load(); hits != 2 {
+		t.Errorf("watch page requested %d times, want 2 (one retry after setting the cookie)", hits)
+	}
+}
+
+func TestFetchFailsWhenConsentPageHasNoConsentValue(t *testing.T) {
+	yt := &fakeYouTube{
+		consentPages: -1,
+		consentPage:  `<html><form action="https://consent.youtube.com/s" method="POST"><button>Accept all</button></form></html>`,
+	}
+
+	_, _, err := fetchEnglish(t, yt)
+
+	var consent *ErrConsentCookieFailed
+	if !errors.As(err, &consent) {
+		t.Fatalf("expected *ErrConsentCookieFailed, got %T: %v", err, err)
+	}
+	if hits := yt.watchHits.Load(); hits != 1 {
+		t.Errorf("watch page requested %d times, want 1 (no retry without a consent value)", hits)
 	}
 }
