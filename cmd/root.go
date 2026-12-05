@@ -21,7 +21,13 @@ var (
 	provider    string // ollama, LM Studio etc
 	outputFile  string
 	query       string
+	languages   []string
 )
+
+// defaultLanguages matches the youtube-transcript-api default of English only.
+var defaultLanguages = []string{"en"}
+
+const languagesFlagUsage = "caption language codes in priority order, e.g. en,de (exact codes: en does not match en-GB)"
 
 var rootCmd = &cobra.Command{
 	Use:   "yts [youtube-url]",
@@ -29,6 +35,11 @@ var rootCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		videoURL := args[0]
+
+		langs, err := transcript.ParseLanguages(languages)
+		if err != nil {
+			return fmt.Errorf("invalid --lang: %v", err)
+		}
 
 		// Get configuration
 		cfg, err := config.GetConfig()
@@ -49,7 +60,7 @@ var rootCmd = &cobra.Command{
 		}
 
 		// Fetch transcript
-		title, transcript, err := fetcher.Fetch(videoURL)
+		title, transcript, err := fetcher.Fetch(videoURL, langs)
 		if err != nil {
 			return fmt.Errorf("failed to fetch transcript: %v", err)
 		}
@@ -153,6 +164,7 @@ func init() {
 	rootCmd.Flags().BoolVarP(&longSummary, "long", "l", false, "Generate a detailed summary")
 	rootCmd.Flags().StringVarP(&outputFile, "output", "o", "", "output file path")
 	rootCmd.Flags().StringVarP(&query, "query", "q", "", "Ask a specific question about the video content")
+	rootCmd.Flags().StringSliceVar(&languages, "lang", defaultLanguages, languagesFlagUsage)
 
 	// Bind provider flag to viper
 	viper.BindPFlag("provider", rootCmd.Flags().Lookup("provider"))

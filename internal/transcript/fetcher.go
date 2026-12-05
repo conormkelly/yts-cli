@@ -17,14 +17,36 @@ import (
 
 // Custom error types
 type ErrTranscriptsDisabled struct{ VideoID string }
-type ErrNoTranscriptFound struct{ VideoID string }
+
+// ErrNoTranscriptFound means the video has captions, but none in the
+// requested languages. Manual and Generated list the language codes that
+// are available, so the user can pick one.
+type ErrNoTranscriptFound struct {
+	VideoID   string
+	Requested []string
+	Manual    []string
+	Generated []string
+}
 
 func (e ErrTranscriptsDisabled) Error() string {
 	return fmt.Sprintf("transcripts are disabled for video: %s", e.VideoID)
 }
 
 func (e ErrNoTranscriptFound) Error() string {
-	return fmt.Sprintf("no transcript found for video: %s", e.VideoID)
+	return fmt.Sprintf(
+		"no transcript found for video %s in requested languages: %s (available manually created: %s; generated: %s)",
+		e.VideoID,
+		strings.Join(e.Requested, ", "),
+		languageList(e.Manual),
+		languageList(e.Generated),
+	)
+}
+
+func languageList(codes []string) string {
+	if len(codes) == 0 {
+		return "none"
+	}
+	return strings.Join(codes, ", ")
 }
 
 // InnerTubeContext represents the YouTube InnerTube API context
@@ -45,34 +67,13 @@ type InnerTubeRequest struct {
 type InnerTubeResponse struct {
 	Captions struct {
 		PlayerCaptionsTracklistRenderer struct {
-			CaptionTracks []struct {
-				BaseURL      string `json:"baseUrl"`
-				Name         struct {
-					Runs []struct {
-						Text string `json:"text"`
-					} `json:"runs"`
-				} `json:"name"`
-				LanguageCode string `json:"languageCode"`
-				Kind         string `json:"kind,omitempty"`
-			} `json:"captionTracks"`
+			CaptionTracks []CaptionTrack `json:"captionTracks"`
 		} `json:"playerCaptionsTracklistRenderer"`
 	} `json:"captions"`
 	PlayabilityStatus struct {
 		Status string `json:"status"`
 		Reason string `json:"reason,omitempty"`
 	} `json:"playabilityStatus"`
-}
-
-// CaptionsData represents the YouTube captions JSON structure
-type CaptionsData struct {
-	CaptionTracks []struct {
-		BaseURL string `json:"baseUrl"`
-		Name    struct {
-			SimpleText string `json:"simpleText"`
-		} `json:"name"`
-		LanguageCode string `json:"languageCode"`
-		Kind         string `json:"kind"`
-	} `json:"captionTracks"`
 }
 
 // TranscriptResponse represents a single caption entry
@@ -111,7 +112,13 @@ func extractVideoID(url string) (string, error) {
 	return "", fmt.Errorf("could not extract video ID from URL: %s", url)
 }
 
-func (f *TranscriptFetcher) Fetch(videoURL string) (string, []TranscriptResponse, error) {
+// Fetch returns the video's title and its transcript in the first of
+// languages (highest priority first) that the video has captions for.
+func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, []TranscriptResponse, error) {
+	if len(languages) == 0 {
+		return "", nil, errors.New("at least one language code is required")
+	}
+
 	// 1. Extract video ID
 	videoID, err := extractVideoID(videoURL)
 	if err != nil {
@@ -169,12 +176,16 @@ func (f *TranscriptFetcher) Fetch(videoURL string) (string, []TranscriptResponse
 	// Extract caption tracks
 	captionTracks := innerTubeResp.Captions.PlayerCaptionsTracklistRenderer.CaptionTracks
 	if len(captionTracks) == 0 {
-		return "", nil, &ErrNoTranscriptFound{VideoID: videoID}
+		return "", nil, &ErrTranscriptsDisabled{VideoID: videoID}
 	}
 
-	// 5. Fetch and parse transcript (using first available track)
+	// 5. Fetch and parse the transcript in the preferred language
+	track, err := selectTrack(videoID, captionTracks, languages)
+	if err != nil {
+		return "", nil, err
+	}
 	// Remove &fmt=srv3 from the URL as the Python library does
-	baseURL := strings.Replace(captionTracks[0].BaseURL, "&fmt=srv3", "", 1)
+	baseURL := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
 	transcript, err := f.fetchTranscriptFromURL(baseURL)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to fetch transcript: %w", err)

@@ -26,11 +26,16 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		videoURL := args[0]
 
+		langs, err := transcript.ParseLanguages(languages)
+		if err != nil {
+			return fmt.Errorf("invalid --lang: %v", err)
+		}
+
 		// Initialize transcript fetcher
 		fetcher := transcript.NewTranscriptFetcher()
 
 		// Fetch transcript
-		title, rawTranscript, err := fetcher.Fetch(videoURL)
+		title, rawTranscript, err := fetcher.Fetch(videoURL, langs)
 		if err != nil {
 			return fmt.Errorf("failed to fetch transcript: %v", err)
 		}
@@ -115,5 +120,6 @@ func init() {
 	rootCmd.AddCommand(transcriptCmd)
 	transcriptCmd.Flags().StringVarP(&outputFile, "output", "o", "", "output file path")
 	transcriptCmd.Flags().BoolVarP(&rawOutput, "raw", "r", false, "output raw transcript without formatting")
+	transcriptCmd.Flags().StringSliceVar(&languages, "lang", defaultLanguages, languagesFlagUsage)
 	transcriptCmd.Flags().BoolVarP(&includeTimestamps, "timestamps", "t", false, "include timestamps in the output")
 }

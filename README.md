@@ -222,6 +222,9 @@ yts transcript --raw --timestamps https://www.youtube.com/watch?v=dQw4w9WgXcQ
 
 # Save to file (works with any flag combination)
 yts transcript -o transcript.txt https://www.youtube.com/watch?v=dQw4w9WgXcQ
+
+# Use German captions, or English if the video has no German ones
+yts transcript --raw --lang de,en https://www.youtube.com/watch?v=dQw4w9WgXcQ
 ```
 
 Flags:
@@ -229,6 +232,17 @@ Flags:
 - `-o, --output`: Save transcript to a file
 - `-r, --raw`: Output raw transcript without AI formatting
 - `-t, --timestamps`: Include timestamps in the output
+- `--lang`: Caption languages to try, in order (default `en`)
+
+#### Caption Language
+
+YTS uses English captions unless you pass `--lang` with one or more language codes, which it tries in the order you give them. Summaries accept the flag too:
+
+```bash
+yts --lang de https://www.youtube.com/watch?v=dQw4w9WgXcQ
+```
+
+Within each language, captions the creator uploaded are used ahead of YouTube's auto-generated ones. Codes must match exactly, so `en` won't pick up a video whose only English track is `en-GB`; list both if you need to (`--lang en,en-GB`). If the video has none of the languages you asked for, YTS stops and prints the languages it does have.
 
 #### Transcript Formatting Example
 
@@ -364,7 +378,8 @@ export YTS_OPENAI_ORG_ID=org-...
 
 1. "No transcript found"
    - Verify the video has captions enabled
-   - For non-English videos, auto-translated captions may not be available
+   - The error lists the caption languages the video has; pass one of them with `--lang`
+   - YTS doesn't translate captions, so it can't fetch a language the video has no track for
    - Some videos have disabled transcripts - try another video
 
 2. "Provider not responding"
