@@ -143,7 +143,9 @@ type TranscriptFetcher struct {
 func NewTranscriptFetcher() *TranscriptFetcher {
 	return &TranscriptFetcher{
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
+			// Covers the whole exchange including the body, and a long
+			// video's caption track can take several seconds to arrive.
+			Timeout: 30 * time.Second,
 		},
 		youtubeURL: "https://www.youtube.com",
 	}
