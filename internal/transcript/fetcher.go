@@ -188,7 +188,7 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 	baseURL := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
 	transcript, err := f.fetchTranscriptFromURL(baseURL)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to fetch transcript: %w", err)
+		return "", nil, fmt.Errorf("failed to download caption track: %w", err)
 	}
 
 	return title, transcript, nil

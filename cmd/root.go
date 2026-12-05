@@ -33,6 +33,13 @@ var rootCmd = &cobra.Command{
 	Use:   "yts [youtube-url]",
 	Short: "Summarize YouTube video transcripts or answer specific questions",
 	Args:  cobra.ExactArgs(1),
+	// Execute prints the returned error, so cobra must not print it too.
+	SilenceErrors: true,
+	// Runs after argument and flag validation, so usage is still shown for
+	// those mistakes but not for failures while the command runs.
+	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		cmd.SilenceUsage = true
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		videoURL := args[0]
 
@@ -49,9 +56,6 @@ var rootCmd = &cobra.Command{
 
 		// Initialize transcript fetcher
 		fetcher := transcript.NewTranscriptFetcher()
-		if err != nil {
-			return fmt.Errorf("failed to initialize transcript fetcher: %v", err)
-		}
 
 		// Initialize LLM client using config
 		llmClient, err := llm.NewProvider(cfg)
@@ -112,17 +116,13 @@ var rootCmd = &cobra.Command{
 
 		// Handle output file if specified
 		if outputFile != "" {
-			// Handle home directory expansion
-			if len(outputFile) >= 2 && outputFile[:2] == "~/" {
-				homeDir, err := os.UserHomeDir()
-				if err != nil {
-					return fmt.Errorf("failed to get home directory: %v", err)
-				}
-				outputFile = filepath.Join(homeDir, outputFile[2:])
+			outputPath, err := resolveOutputPath(outputFile)
+			if err != nil {
+				return err
 			}
 
 			// Ensure directory exists
-			outputDir := filepath.Dir(outputFile)
+			outputDir := filepath.Dir(outputPath)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
 				return fmt.Errorf("failed to create output directory: %v", err)
 			}
@@ -137,13 +137,13 @@ var rootCmd = &cobra.Command{
 					title, response.String())
 			}
 
-			if err := os.WriteFile(outputFile, []byte(outputContent), 0644); err != nil {
+			if err := os.WriteFile(outputPath, []byte(outputContent), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %v", err)
 			}
 
 			// Use cases.Title instead of strings.Title
 			caser := cases.Title(language.English)
-			fmt.Printf("\n%s saved to %s\n", caser.String(mode), outputFile)
+			fmt.Printf("\n%s saved to %s\n", caser.String(mode), outputPath)
 		}
 
 		return nil

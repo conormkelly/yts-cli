@@ -91,25 +91,21 @@ capitalization and punctuation. Use --raw for unformatted output.`,
 
 		// Handle output file if specified
 		if outputFile != "" {
-			// Handle home directory expansion
-			if outputFile[:2] == "~/" {
-				homeDir, err := os.UserHomeDir()
-				if err != nil {
-					return fmt.Errorf("failed to get home directory: %v", err)
-				}
-				outputFile = filepath.Join(homeDir, outputFile[2:])
+			outputPath, err := resolveOutputPath(outputFile)
+			if err != nil {
+				return err
 			}
 
 			// Ensure directory exists
-			outputDir := filepath.Dir(outputFile)
+			outputDir := filepath.Dir(outputPath)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
 				return fmt.Errorf("failed to create output directory: %v", err)
 			}
 
-			if err := os.WriteFile(outputFile, []byte(finalOutput), 0644); err != nil {
+			if err := os.WriteFile(outputPath, []byte(finalOutput), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %v", err)
 			}
-			fmt.Printf("\nTranscript saved to %s\n", outputFile)
+			fmt.Printf("\nTranscript saved to %s\n", outputPath)
 		}
 
 		return nil
