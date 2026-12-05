@@ -42,6 +42,56 @@ func (e ErrNoTranscriptFound) Error() string {
 	)
 }
 
+// ErrIPBlocked means YouTube is refusing requests from this IP address,
+// either with HTTP 429 or by serving a reCAPTCHA page.
+type ErrIPBlocked struct{ VideoID string }
+
+func (e ErrIPBlocked) Error() string {
+	return fmt.Sprintf("YouTube is blocking requests from your IP address (video %s); wait a while or try another network", e.VideoID)
+}
+
+// ErrYouTubeRequestFailed means a request to YouTube returned an HTTP error
+// status other than 429.
+type ErrYouTubeRequestFailed struct {
+	VideoID    string
+	StatusCode int
+}
+
+func (e ErrYouTubeRequestFailed) Error() string {
+	return fmt.Sprintf("request to YouTube failed for video %s: HTTP %d %s", e.VideoID, e.StatusCode, http.StatusText(e.StatusCode))
+}
+
+// ErrPoTokenRequired means the caption track can only be downloaded with a
+// Proof of Origin token, which this client cannot generate.
+type ErrPoTokenRequired struct{ VideoID string }
+
+func (e ErrPoTokenRequired) Error() string {
+	return fmt.Sprintf("YouTube requires a PO token to download captions for video %s", e.VideoID)
+}
+
+// ErrEmptyTranscript means the caption track downloaded successfully but
+// held no caption lines.
+type ErrEmptyTranscript struct {
+	VideoID      string
+	LanguageCode string
+}
+
+func (e ErrEmptyTranscript) Error() string {
+	return fmt.Sprintf("the %s caption track for video %s is empty", e.LanguageCode, e.VideoID)
+}
+
+// checkStatus turns an HTTP error response into ErrIPBlocked (429) or
+// ErrYouTubeRequestFailed (any other non-2xx status).
+func checkStatus(resp *http.Response, videoID string) error {
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return &ErrIPBlocked{VideoID: videoID}
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		return &ErrYouTubeRequestFailed{VideoID: videoID, StatusCode: resp.StatusCode}
+	}
+	return nil
+}
+
 func languageList(codes []string) string {
 	if len(codes) == 0 {
 		return "none"
@@ -86,6 +136,8 @@ type TranscriptResponse struct {
 // TranscriptFetcher handles fetching transcripts from YouTube
 type TranscriptFetcher struct {
 	httpClient *http.Client
+	// youtubeURL is the scheme and host for the watch page and InnerTube API.
+	youtubeURL string
 }
 
 func NewTranscriptFetcher() *TranscriptFetcher {
@@ -93,6 +145,7 @@ func NewTranscriptFetcher() *TranscriptFetcher {
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
+		youtubeURL: "https://www.youtube.com",
 	}
 }
 
@@ -126,7 +179,7 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 	}
 
 	// 2. Fetch video page to get title and API key
-	watchURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
+	watchURL := fmt.Sprintf("%s/watch?v=%s", f.youtubeURL, videoID)
 	req, err := http.NewRequest("GET", watchURL, nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create request: %w", err)
@@ -141,6 +194,9 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 		return "", nil, fmt.Errorf("failed to fetch video page: %w", err)
 	}
 	defer resp.Body.Close()
+	if err := checkStatus(resp, videoID); err != nil {
+		return "", nil, err
+	}
 
 	// 3. Read and parse HTML
 	body, err := io.ReadAll(resp.Body)
@@ -184,11 +240,9 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 	if err != nil {
 		return "", nil, err
 	}
-	// Remove &fmt=srv3 from the URL as the Python library does
-	baseURL := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
-	transcript, err := f.fetchTranscriptFromURL(baseURL)
+	transcript, err := f.fetchCaptionTrack(videoID, track)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to download caption track: %w", err)
+		return "", nil, err
 	}
 
 	return title, transcript, nil
@@ -216,7 +270,7 @@ func extractInnerTubeAPIKey(html string, videoID string) (string, error) {
 
 	// Check if there's a reCAPTCHA (IP blocked)
 	if strings.Contains(html, `class="g-recaptcha"`) {
-		return "", fmt.Errorf("IP blocked by YouTube (reCAPTCHA detected)")
+		return "", &ErrIPBlocked{VideoID: videoID}
 	}
 
 	return "", fmt.Errorf("could not extract InnerTube API key for video: %s", videoID)
@@ -243,7 +297,7 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 	}
 
 	// Make POST request to InnerTube API
-	url := fmt.Sprintf("https://www.youtube.com/youtubei/v1/player?key=%s", apiKey)
+	url := fmt.Sprintf("%s/youtubei/v1/player?key=%s", f.youtubeURL, apiKey)
 	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create InnerTube request: %w", err)
@@ -258,8 +312,8 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("InnerTube API returned status: %d", resp.StatusCode)
+	if err := checkStatus(resp, videoID); err != nil {
+		return nil, err
 	}
 
 	// Parse response
@@ -271,15 +325,39 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 	return &innerTubeResp, nil
 }
 
-func (f *TranscriptFetcher) fetchTranscriptFromURL(url string) ([]TranscriptResponse, error) {
+// fetchCaptionTrack downloads and parses one caption track. A track with no
+// caption lines is an error, because YouTube answers some refused requests
+// with an empty 200 response.
+func (f *TranscriptFetcher) fetchCaptionTrack(videoID string, track CaptionTrack) ([]TranscriptResponse, error) {
+	// Remove &fmt=srv3 from the URL as the Python library does
+	url := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
+	// Tracks marked exp=xpe need a PO token and come back empty without one.
+	if strings.Contains(url, "&exp=xpe") {
+		return nil, &ErrPoTokenRequired{VideoID: videoID}
+	}
+
 	resp, err := f.httpClient.Get(url)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to download caption track: %w", err)
 	}
 	defer resp.Body.Close()
+	if err := checkStatus(resp, videoID); err != nil {
+		return nil, err
+	}
 
+	transcript, err := parseCaptionXML(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse caption track: %w", err)
+	}
+	if len(transcript) == 0 {
+		return nil, &ErrEmptyTranscript{VideoID: videoID, LanguageCode: track.LanguageCode}
+	}
+	return transcript, nil
+}
+
+func parseCaptionXML(body io.Reader) ([]TranscriptResponse, error) {
 	// Parse XML response
-	decoder := xml.NewDecoder(resp.Body)
+	decoder := xml.NewDecoder(body)
 	var transcript []TranscriptResponse
 
 	for {
