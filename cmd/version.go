@@ -36,7 +36,7 @@ var versionCmd = &cobra.Command{
 		}
 
 		// Print version information
-		ytsCliFullName := "YouTube Transcript Summarizer (YTS) CLI"
+		ytsCliFullName := "YTS: YouTube transcripts for the command line"
 		fmt.Println(ytsCliFullName)
 		fmt.Println(strings.Repeat("-", len(ytsCliFullName)))
 		fmt.Println(strings.Join(versionInfo, "\n"))

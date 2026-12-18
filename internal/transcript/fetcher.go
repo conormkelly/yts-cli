@@ -135,6 +135,18 @@ type InnerTubeResponse struct {
 		Status string `json:"status"`
 		Reason string `json:"reason,omitempty"`
 	} `json:"playabilityStatus"`
+	VideoDetails struct {
+		// InnerTube sends the length as a JSON string, e.g. "613".
+		LengthSeconds int64 `json:"lengthSeconds,string"`
+	} `json:"videoDetails"`
+}
+
+// Video is a fetched video and its transcript in the chosen language.
+type Video struct {
+	ID     string
+	Title  string
+	Length time.Duration
+	Lines  []TranscriptResponse
 }
 
 // TranscriptResponse represents a single caption entry
@@ -186,23 +198,23 @@ func extractVideoID(videoURL string) (string, error) {
 	return "", fmt.Errorf("could not extract video ID from URL: %s", videoURL)
 }
 
-// Fetch returns the video's title and its transcript in the first of
-// languages (highest priority first) that the video has captions for.
-func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, []TranscriptResponse, error) {
+// Fetch returns the video with its transcript in the first of languages
+// (highest priority first) that the video has captions for.
+func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (*Video, error) {
 	if len(languages) == 0 {
-		return "", nil, ErrNoLanguages
+		return nil, ErrNoLanguages
 	}
 
 	// 1. Extract video ID
 	videoID, err := extractVideoID(videoURL)
 	if err != nil {
-		return "", nil, fmt.Errorf("invalid video ID: %w", err)
+		return nil, fmt.Errorf("invalid video ID: %w", err)
 	}
 
 	// 2. Fetch video page to get title and API key
 	htmlBody, err := f.fetchVideoHTML(videoID)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 
 	// 3. Parse HTML
@@ -210,43 +222,49 @@ func (f *TranscriptFetcher) Fetch(videoURL string, languages []string) (string, 
 	// Extract title
 	title, err := extractTitle(htmlBody)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to extract video title: %w", err)
+		return nil, fmt.Errorf("failed to extract video title: %w", err)
 	}
 
 	// Extract InnerTube API key
 	apiKey, err := extractInnerTubeAPIKey(htmlBody, videoID)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to extract API key: %w", err)
+		return nil, fmt.Errorf("failed to extract API key: %w", err)
 	}
 
 	// 4. Fetch captions using InnerTube API
 	innerTubeResp, err := f.fetchInnerTubeData(videoID, apiKey)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to fetch InnerTube data: %w", err)
+		return nil, fmt.Errorf("failed to fetch InnerTube data: %w", err)
 	}
 
 	// Check playability status
 	if innerTubeResp.PlayabilityStatus.Status != "OK" {
-		return "", nil, fmt.Errorf("video is not playable: %s - %s", innerTubeResp.PlayabilityStatus.Status, innerTubeResp.PlayabilityStatus.Reason)
+		return nil, fmt.Errorf("video is not playable: %s - %s", innerTubeResp.PlayabilityStatus.Status, innerTubeResp.PlayabilityStatus.Reason)
 	}
 
 	// Extract caption tracks
 	captionTracks := innerTubeResp.Captions.PlayerCaptionsTracklistRenderer.CaptionTracks
 	if len(captionTracks) == 0 {
-		return "", nil, &ErrTranscriptsDisabled{VideoID: videoID}
+		return nil, &ErrTranscriptsDisabled{VideoID: videoID}
 	}
 
 	// 5. Fetch and parse the transcript in the preferred language
 	track, err := selectTrack(videoID, captionTracks, languages)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	transcript, err := f.fetchCaptionTrack(videoID, track)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 
-	return title, transcript, nil
+	length := time.Duration(innerTubeResp.VideoDetails.LengthSeconds) * time.Second
+	if length == 0 {
+		last := transcript[len(transcript)-1]
+		length = time.Duration((last.Start + last.Duration) * float64(time.Second))
+	}
+
+	return &Video{ID: videoID, Title: title, Length: length, Lines: transcript}, nil
 }
 
 // consentFormAction marks YouTube's cookie consent page, served in place of

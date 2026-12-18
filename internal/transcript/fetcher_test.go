@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const testVideoID = "Dpx-Us_J-EI"
@@ -23,6 +24,7 @@ type fakeYouTube struct {
 	captionBody                              string
 	captionQuery                             string // extra query appended to each caption baseUrl
 	captionHits                              atomic.Int32
+	lengthSeconds                            string // videoDetails.lengthSeconds; empty omits videoDetails
 
 	// consentPages is how many watch-page requests get the cookie consent
 	// page before the real page; -1 means every request does.
@@ -79,14 +81,18 @@ func (f *fakeYouTube) start(t *testing.T) *TranscriptFetcher {
 				"kind":         "asr",
 			}
 		}
-		json.NewEncoder(w).Encode(map[string]any{
+		player := map[string]any{
 			"playabilityStatus": map[string]any{"status": "OK"},
 			"captions": map[string]any{
 				"playerCaptionsTracklistRenderer": map[string]any{
 					"captionTracks": []any{track("ar"), track("en")},
 				},
 			},
-		})
+		}
+		if f.lengthSeconds != "" {
+			player["videoDetails"] = map[string]any{"lengthSeconds": f.lengthSeconds}
+		}
+		json.NewEncoder(w).Encode(player)
 	})
 	mux.HandleFunc("/api/timedtext", func(w http.ResponseWriter, r *http.Request) {
 		f.captionHits.Add(1)
@@ -117,7 +123,35 @@ func (f *fakeYouTube) start(t *testing.T) *TranscriptFetcher {
 
 func fetchEnglish(t *testing.T, f *fakeYouTube) (string, []TranscriptResponse, error) {
 	t.Helper()
-	return f.start(t).Fetch("https://youtu.be/"+testVideoID, []string{"en"})
+	video, err := f.start(t).Fetch("https://youtu.be/"+testVideoID, []string{"en"})
+	if err != nil {
+		return "", nil, err
+	}
+	return video.Title, video.Lines, nil
+}
+
+func TestFetchReturnsVideoIDAndLengthFromVideoDetails(t *testing.T) {
+	video, err := (&fakeYouTube{lengthSeconds: "613"}).start(t).Fetch("https://youtu.be/"+testVideoID, []string{"en"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if video.ID != testVideoID {
+		t.Errorf("ID = %q, want %q", video.ID, testVideoID)
+	}
+	if video.Length != 613*time.Second {
+		t.Errorf("Length = %v, want 10m13s", video.Length)
+	}
+}
+
+func TestFetchFallsBackToTheLastCaptionsEndWhenVideoDetailsHasNoLength(t *testing.T) {
+	video, err := (&fakeYouTube{}).start(t).Fetch("https://youtu.be/"+testVideoID, []string{"en"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// The last caption in captionXML starts at 1.7s and lasts 2s.
+	if video.Length != 3700*time.Millisecond {
+		t.Errorf("Length = %v, want 3.7s", video.Length)
+	}
 }
 
 func TestFetchReturnsTitleAndRequestedLanguageTranscript(t *testing.T) {
@@ -225,7 +259,7 @@ func TestFetchReportsRecaptchaPageAsIPBlock(t *testing.T) {
 	t.Cleanup(recaptcha.Close)
 	fetcher.youtubeURL = recaptcha.URL
 
-	_, _, err := fetcher.Fetch("https://youtu.be/"+testVideoID, []string{"en"})
+	_, err := fetcher.Fetch("https://youtu.be/"+testVideoID, []string{"en"})
 
 	var blocked *ErrIPBlocked
 	if !errors.As(err, &blocked) {

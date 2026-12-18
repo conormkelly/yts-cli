@@ -5,7 +5,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Debug short summary",
+            "name": "Debug fetch",
             "type": "go",
             "request": "launch",
             "mode": "debug",
@@ -15,14 +15,13 @@
             ]
         },
         {
-            "name": "Debug transcription",
+            "name": "Debug stats",
             "type": "go",
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/main.go",
             "args": [
-                "transcript",
-                "https://youtu.be/aFVuYyqWe38"
+                "stats"
             ]
         },
     ]

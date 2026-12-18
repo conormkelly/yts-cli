@@ -10,10 +10,16 @@ import (
 )
 
 // executeIsolated runs the root command with args, pointing the user config
-// directory at a temp dir so config initialisation never touches the real one.
+// directory at a temp dir so the stats history never touches the real one.
 func executeIsolated(t *testing.T, args ...string) (output string, err error) {
 	t.Helper()
-	dir := t.TempDir()
+	return executeIsolatedIn(t, t.TempDir(), args...)
+}
+
+// executeIsolatedIn is executeIsolated with dir as the home directory, for
+// tests that put a history there first.
+func executeIsolatedIn(t *testing.T, dir string, args ...string) (output string, err error) {
+	t.Helper()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
@@ -38,7 +44,7 @@ func executeIsolated(t *testing.T, args ...string) (output string, err error) {
 }
 
 func TestRuntimeErrorIsLeftToExecuteAndPrintsNoUsage(t *testing.T) {
-	out, err := executeIsolated(t, "transcript", "--lang", " ", "https://youtu.be/Dpx-Us_J-EI")
+	out, err := executeIsolated(t, "--lang", " ", "https://youtu.be/Dpx-Us_J-EI")
 
 	if err == nil || !strings.Contains(err.Error(), "invalid --lang") {
 		t.Fatalf("expected an invalid --lang error, got %v", err)
@@ -50,7 +56,7 @@ func TestRuntimeErrorIsLeftToExecuteAndPrintsNoUsage(t *testing.T) {
 }
 
 func TestArgumentErrorStillPrintsUsage(t *testing.T) {
-	out, err := executeIsolated(t, "transcript")
+	out, err := executeIsolated(t)
 
 	if err == nil {
 		t.Fatal("expected an error for a missing URL argument")
@@ -64,13 +70,8 @@ func TestArgumentErrorStillPrintsUsage(t *testing.T) {
 }
 
 func TestCommandErrorsKeepTheUnderlyingErrorForErrorsIs(t *testing.T) {
-	for _, args := range [][]string{
-		{"transcript", "--lang", " ", "https://youtu.be/Dpx-Us_J-EI"},
-		{"--lang", " ", "https://youtu.be/Dpx-Us_J-EI"},
-	} {
-		_, err := executeIsolated(t, args...)
-		if !errors.Is(err, transcript.ErrNoLanguages) {
-			t.Errorf("args %q: expected error wrapping transcript.ErrNoLanguages, got %v", args, err)
-		}
+	_, err := executeIsolated(t, "--lang", " ", "https://youtu.be/Dpx-Us_J-EI")
+	if !errors.Is(err, transcript.ErrNoLanguages) {
+		t.Errorf("expected error wrapping transcript.ErrNoLanguages, got %v", err)
 	}
 }
