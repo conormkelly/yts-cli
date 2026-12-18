@@ -99,9 +99,9 @@ Delete it to start counting again. If YTS can't write to it, the transcript stil
 
 The error lists the caption languages the video has. Pass one of them with `--lang`. YTS doesn't translate captions, so it can't give you a language the video has no track for. If the error says transcripts are disabled, the video has no captions at all.
 
-### YouTube is blocking requests from your IP address
+### YouTube is limiting requests from this connection
 
-YouTube has rate-limited you (HTTP 429) or served a reCAPTCHA. Wait a while, or try from another network. Requests from cloud servers are blocked far more often than from home connections.
+YouTube has answered with HTTP 429 or a CAPTCHA page. Wait a while and try again.
 
 ## How it works
 
@@ -111,9 +111,11 @@ YTS asks YouTube for the video's caption tracks and length, picks a track as des
 
 Issues and pull requests are welcome.
 
-## Legal notice
+## Intended use
 
-This tool reads publicly available YouTube captions, which I believe falls under fair use. Even so, read YouTube's Terms of Service, keep your request rate reasonable, and don't use YTS for mass data collection. For commercial use, look at YouTube's official API instead.
+YTS is for one person reading about a video they'd otherwise watch. It fetches one video per run and has no batch or playlist mode, by design.
+
+Please don't use it to collect transcripts in bulk or to republish them. The people who make these videos, many of them small creators, put real work into them and earn from people watching. Taking their words wholesale skips past them. Check YouTube's Terms of Service, and for commercial use, look at YouTube's official API instead.
 
 ## License
 

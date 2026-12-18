@@ -103,7 +103,7 @@ func (e ErrNoTranscriptFound) Error() string {
 type ErrIPBlocked struct{ VideoID string }
 
 func (e ErrIPBlocked) Error() string {
-	return fmt.Sprintf("YouTube is blocking requests from your IP address (video %s); wait a while or try another network", e.VideoID)
+	return fmt.Sprintf("YouTube is limiting requests from this connection (video %s); wait a while and try again", e.VideoID)
 }
 
 // ErrYouTubeRequestFailed means a request to YouTube returned an HTTP error
