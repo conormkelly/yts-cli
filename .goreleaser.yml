@@ -1,6 +1,9 @@
+version: 2
+
 before:
   hooks:
-    - go mod tidy
+    # Verify rather than tidy: a release builds exactly the committed modules.
+    - go mod verify
 
 builds:
   - binary: yts
@@ -13,20 +16,26 @@ builds:
     goarch:
       - amd64
       - arm64
+    flags:
+      - -trimpath
     ldflags:
       - -X github.com/conormkelly/yts-cli/cmd.version={{.Version}}
       - -X github.com/conormkelly/yts-cli/cmd.commit={{.Commit}}
       - -X github.com/conormkelly/yts-cli/cmd.buildDate={{.Date}}
 
 archives:
-  - format: tar.gz
+  - formats: [tar.gz]
     name_template: >-
       yts_
       {{- .Os }}_
       {{- .Arch }}
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
+
+# install.sh and install.ps1 download this file by name to verify archives.
+checksum:
+  name_template: checksums.txt
 
 changelog:
   sort: asc

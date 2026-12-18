@@ -20,8 +20,7 @@ func executeIsolated(t *testing.T, args ...string) (output string, err error) {
 // tests that put a history there first.
 func executeIsolatedIn(t *testing.T, dir string, args ...string) (output string, err error) {
 	t.Helper()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	isolateConfigDir(t, dir)
 
 	var buf bytes.Buffer
 	rootCmd.SetOut(&buf)
@@ -74,4 +73,13 @@ func TestCommandErrorsKeepTheUnderlyingErrorForErrorsIs(t *testing.T) {
 	if !errors.Is(err, transcript.ErrNoLanguages) {
 		t.Errorf("expected error wrapping transcript.ErrNoLanguages, got %v", err)
 	}
+}
+
+// isolateConfigDir points os.UserConfigDir at dir on every platform, so tests
+// never read or write the real stats history.
+func isolateConfigDir(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)            // macOS
+	t.Setenv("XDG_CONFIG_HOME", dir) // Linux
+	t.Setenv("AppData", dir)         // Windows
 }

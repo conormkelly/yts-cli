@@ -12,8 +12,7 @@ import (
 
 func TestStatsCountsARecordedFetchOnceAcrossRepeatFetches(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	isolateConfigDir(t, dir)
 	video := &transcript.Video{ID: "Dpx-Us_J-EI", Title: "Test", Length: 83*time.Minute + 20*time.Second}
 
 	var warnings strings.Builder
@@ -46,8 +45,7 @@ func TestStatsWithNoHistoryShowsZeroes(t *testing.T) {
 
 func TestRecordFetchWarnsInsteadOfFailingWhenHistoryCannotBeWritten(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	isolateConfigDir(t, dir)
 	path, err := stats.DefaultPath()
 	if err != nil {
 		t.Fatal(err)

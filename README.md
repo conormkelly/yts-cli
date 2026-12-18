@@ -30,6 +30,8 @@ irm https://raw.githubusercontent.com/conormkelly/yts-cli/main/install.ps1 | iex
 
 The script installs the latest release into `/usr/local/bin` and asks for your password if it needs sudo. Run it again to upgrade.
 
+Release archives also carry a signed build provenance attestation, which you can check with the GitHub CLI: `gh attestation verify yts_darwin_arm64.tar.gz --repo conormkelly/yts-cli`.
+
 ### From source
 
 You need Go 1.23 or later.

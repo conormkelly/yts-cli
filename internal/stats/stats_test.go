@@ -3,6 +3,7 @@ package stats
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,9 @@ func TestLoadSkipsCorruptLinesAndCountsThemSoOneBadWriteDoesNotLoseTheRest(t *te
 }
 
 func TestHistoryIsReadableOnlyByItsOwner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix permission bits")
+	}
 	path := filepath.Join(t.TempDir(), "yts", "history.jsonl")
 	if err := Append(path, Entry{ID: "aaaaaaaaaaa", At: now}); err != nil {
 		t.Fatal(err)
