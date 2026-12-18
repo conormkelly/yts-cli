@@ -21,9 +21,12 @@ you would have spent watching them. A video fetched twice counts once.`,
 		if err != nil {
 			return err
 		}
-		entries, err := stats.Load(path)
+		entries, skipped, err := stats.Load(path)
 		if err != nil {
 			return fmt.Errorf("failed to read history: %w", err)
+		}
+		if skipped > 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: skipped %d unreadable line(s) in %s\n", skipped, path)
 		}
 		return writeStats(cmd.OutOrStdout(), stats.Summarize(entries, time.Now()))
 	},

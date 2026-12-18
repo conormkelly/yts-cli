@@ -24,7 +24,7 @@ func TestAppendThenLoadRoundTripsEntriesAndCreatesTheDirectory(t *testing.T) {
 		}
 	}
 
-	got, err := Load(path)
+	got, _, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -40,13 +40,13 @@ func TestAppendThenLoadRoundTripsEntriesAndCreatesTheDirectory(t *testing.T) {
 }
 
 func TestLoadOfAMissingHistoryIsEmptyNotAnError(t *testing.T) {
-	got, err := Load(filepath.Join(t.TempDir(), "history.jsonl"))
+	got, _, err := Load(filepath.Join(t.TempDir(), "history.jsonl"))
 	if err != nil || len(got) != 0 {
 		t.Fatalf("Load = %v, %v; want no entries and no error", got, err)
 	}
 }
 
-func TestLoadNamesTheLineOfACorruptEntry(t *testing.T) {
+func TestLoadSkipsCorruptLinesAndCountsThemSoOneBadWriteDoesNotLoseTheRest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.jsonl")
 	if err := Append(path, Entry{ID: "aaaaaaaaaaa", Seconds: 1, At: now}); err != nil {
 		t.Fatal(err)
@@ -55,12 +55,43 @@ func TestLoadNamesTheLineOfACorruptEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString("{not json\n")
+	// A write cut short, then a line longer than bufio.Scanner's 64 KiB limit.
+	f.WriteString(`{"id":"trunc` + "\n")
+	f.WriteString(`{"id":"bbbbbbbbbbb","title":"` + strings.Repeat("x", 100000) + `","seconds":2}` + "\n")
 	f.Close()
+	if err := Append(path, Entry{ID: "ccccccccccc", Seconds: 3, At: now}); err != nil {
+		t.Fatal(err)
+	}
 
-	_, err = Load(path)
-	if err == nil || !strings.Contains(err.Error(), "line 2") {
-		t.Fatalf("Load error = %v, want one naming line 2", err)
+	got, skipped, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if skipped != 1 {
+		t.Errorf("skipped = %d, want 1", skipped)
+	}
+	var ids []string
+	for _, e := range got {
+		ids = append(ids, e.ID)
+	}
+	if want := "aaaaaaaaaaa bbbbbbbbbbb ccccccccccc"; strings.Join(ids, " ") != want {
+		t.Errorf("ids = %v, want %s", ids, want)
+	}
+}
+
+func TestHistoryIsReadableOnlyByItsOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "yts", "history.jsonl")
+	if err := Append(path, Entry{ID: "aaaaaaaaaaa", At: now}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{path: 0o600, filepath.Dir(path): 0o700} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %o, want %o", p, got, want)
+		}
 	}
 }
 

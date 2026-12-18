@@ -17,6 +17,60 @@ import (
 	"time"
 )
 
+// ErrResponseTooLarge means YouTube sent more than maxResponseBytes.
+var ErrResponseTooLarge = errors.New("response from YouTube is too large")
+
+// maxResponseBytes is far above a real watch page (a few MB) or caption track.
+// A variable so tests can lower it.
+var maxResponseBytes int64 = 32 << 20
+
+// readBody reads resp.Body up to maxResponseBytes, failing rather than
+// truncating when there is more.
+func readBody(resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxResponseBytes {
+		return nil, fmt.Errorf("%w (over %d bytes)", ErrResponseTooLarge, maxResponseBytes)
+	}
+	return body, nil
+}
+
+// stripControl removes control characters other than tab and newline.
+// Titles and captions are written by uploaders and printed to a terminal,
+// where ESC, BEL, CR and C1 codes could rewrite the screen, set the window
+// title or, through OSC 52, the clipboard.
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// checkSameOrigin refuses a URL from YouTube's JSON unless it has the same
+// scheme and host as the watch page, so a tampered or unexpected response
+// cannot send requests elsewhere.
+func (f *TranscriptFetcher) checkSameOrigin(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid caption track URL: %w", err)
+	}
+	base, err := url.Parse(f.youtubeURL)
+	if err != nil {
+		return fmt.Errorf("invalid YouTube base URL: %w", err)
+	}
+	if u.Scheme != base.Scheme || u.Host != base.Host {
+		return fmt.Errorf("refusing caption track on %s://%s: expected %s://%s", u.Scheme, u.Host, base.Scheme, base.Host)
+	}
+	return nil
+}
+
 // Custom error types
 type ErrTranscriptsDisabled struct{ VideoID string }
 
@@ -182,20 +236,42 @@ func newFetcher(client *http.Client, youtubeURL string) (*TranscriptFetcher, err
 	return &TranscriptFetcher{httpClient: client, youtubeURL: youtubeURL}, nil
 }
 
+var videoIDPattern = regexp.MustCompile(`^[0-9A-Za-z_-]{11}$`)
+
+// youtubeHosts are the hosts whose watch?v= and /shorts/, /live/ and /embed/
+// URLs name a video. youtu.be is handled separately.
+var youtubeHosts = map[string]bool{
+	"youtube.com": true, "www.youtube.com": true, "m.youtube.com": true, "music.youtube.com": true,
+}
+
+// extractVideoID accepts only YouTube video URLs, so a typo or an unrelated
+// link fails here instead of fetching some other video.
 func extractVideoID(videoURL string) (string, error) {
-	patterns := []string{
-		`(?:v=|\/)([0-9A-Za-z_-]{11}).*`,
-		`(?:youtu\.be\/)([0-9A-Za-z_-]{11})`,
+	raw := videoURL
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("could not parse URL %q: %w", videoURL, err)
 	}
 
-	for _, pattern := range patterns {
-		re := regexp.MustCompile(pattern)
-		if matches := re.FindStringSubmatch(videoURL); len(matches) > 1 {
-			return matches[1], nil
-		}
+	var id string
+	host := strings.ToLower(u.Hostname())
+	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+	switch {
+	case host == "youtu.be":
+		id = segments[0]
+	case youtubeHosts[host] && u.Path == "/watch":
+		id = u.Query().Get("v")
+	case youtubeHosts[host] && len(segments) == 2 &&
+		(segments[0] == "shorts" || segments[0] == "live" || segments[0] == "embed"):
+		id = segments[1]
 	}
-
-	return "", fmt.Errorf("could not extract video ID from URL: %s", videoURL)
+	if !videoIDPattern.MatchString(id) {
+		return "", fmt.Errorf("not a YouTube video URL: %s", videoURL)
+	}
+	return id, nil
 }
 
 // Fetch returns the video with its transcript in the first of languages
@@ -323,7 +399,7 @@ func (f *TranscriptFetcher) fetchWatchPage(videoID string) (string, error) {
 	}
 
 	// Add headers to mimic browser request
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	resp, err := f.httpClient.Do(req)
@@ -335,21 +411,28 @@ func (f *TranscriptFetcher) fetchWatchPage(videoID string) (string, error) {
 		return "", err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp)
 	if err != nil {
 		return "", fmt.Errorf("failed to read video page: %w", err)
 	}
 	return string(body), nil
 }
 
+// maxTitleRunes bounds a title that has no closing tag, which would
+// otherwise run to the end of the page.
+const maxTitleRunes = 500
+
 func extractTitle(htmlText string) (string, error) {
-	parts := strings.Split(htmlText, "<title>")
-	if len(parts) < 2 {
+	_, rest, found := strings.Cut(htmlText, "<title>")
+	if !found {
 		return "", errors.New("could not find <title> tag in html")
 	}
-	// Find the end of the title
-	rawTitle := strings.Split(parts[1], " - YouTube</title>")[0]
-	return html.UnescapeString(rawTitle), nil
+	rawTitle, _, _ := strings.Cut(rest, "</title>")
+	rawTitle = strings.TrimSuffix(rawTitle, " - YouTube")
+	if r := []rune(rawTitle); len(r) > maxTitleRunes {
+		rawTitle = string(r[:maxTitleRunes])
+	}
+	return stripControl(html.UnescapeString(rawTitle)), nil
 }
 
 func extractInnerTubeAPIKey(html string, videoID string) (string, error) {
@@ -412,11 +495,31 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 
 	// Parse response
 	var innerTubeResp InnerTubeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&innerTubeResp); err != nil {
+	body, err := readBody(resp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read InnerTube response: %w", err)
+	}
+	if err := json.Unmarshal(body, &innerTubeResp); err != nil {
 		return nil, fmt.Errorf("failed to parse InnerTube response: %w", err)
 	}
 
 	return &innerTubeResp, nil
+}
+
+// needsPoToken reports whether a caption track's exp parameter marks it as
+// needing a PO token; such tracks come back empty without one. yt-dlp
+// checks the same two experiment values.
+func needsPoToken(captionURL string) bool {
+	u, err := url.Parse(captionURL)
+	if err != nil {
+		return false
+	}
+	for _, exp := range u.Query()["exp"] {
+		if exp == "xpe" || exp == "xpv" {
+			return true
+		}
+	}
+	return false
 }
 
 // fetchCaptionTrack downloads and parses one caption track. A track with no
@@ -425,9 +528,12 @@ func (f *TranscriptFetcher) fetchInnerTubeData(videoID string, apiKey string) (*
 func (f *TranscriptFetcher) fetchCaptionTrack(videoID string, track CaptionTrack) ([]TranscriptResponse, error) {
 	// Remove &fmt=srv3 from the URL as the Python library does
 	captionURL := strings.Replace(track.BaseURL, "&fmt=srv3", "", 1)
-	// Tracks marked exp=xpe need a PO token and come back empty without one.
-	if strings.Contains(captionURL, "&exp=xpe") {
+	if needsPoToken(captionURL) {
 		return nil, &ErrPoTokenRequired{VideoID: videoID}
+	}
+
+	if err := f.checkSameOrigin(captionURL); err != nil {
+		return nil, err
 	}
 
 	resp, err := f.httpClient.Get(captionURL)
@@ -439,7 +545,11 @@ func (f *TranscriptFetcher) fetchCaptionTrack(videoID string, track CaptionTrack
 		return nil, err
 	}
 
-	transcript, err := parseCaptionXML(resp.Body)
+	body, err := readBody(resp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download caption track: %w", err)
+	}
+	transcript, err := parseCaptionXML(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse caption track: %w", err)
 	}
@@ -479,7 +589,7 @@ func parseCaptionXML(body io.Reader) ([]TranscriptResponse, error) {
 				// Get text content
 				if textToken, err := decoder.Token(); err == nil {
 					if text, ok := textToken.(xml.CharData); ok {
-						entry.Text = html.UnescapeString(string(text))
+						entry.Text = stripControl(html.UnescapeString(string(text)))
 					}
 				}
 				transcript = append(transcript, entry)

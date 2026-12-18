@@ -25,6 +25,8 @@ type fakeYouTube struct {
 	captionQuery                             string // extra query appended to each caption baseUrl
 	captionHits                              atomic.Int32
 	lengthSeconds                            string // videoDetails.lengthSeconds; empty omits videoDetails
+	captionOrigin                            string // overrides the scheme and host of each caption baseUrl
+	watchBody                                string // overrides the watch page body
 
 	// consentPages is how many watch-page requests get the cookie consent
 	// page before the real page; -1 means every request does.
@@ -67,16 +69,24 @@ func (f *fakeYouTube) start(t *testing.T) *TranscriptFetcher {
 			w.WriteHeader(f.watchStatus)
 			return
 		}
-		w.Write([]byte(`<html><title>Test Video - YouTube</title><script>"INNERTUBE_API_KEY": "test-key"</script></html>`))
+		body := f.watchBody
+		if body == "" {
+			body = `<html><title>Test Video - YouTube</title><script>"INNERTUBE_API_KEY": "test-key"</script></html>`
+		}
+		w.Write([]byte(body))
 	})
 	mux.HandleFunc("/youtubei/v1/player", func(w http.ResponseWriter, r *http.Request) {
 		if f.playerStatus != 0 {
 			w.WriteHeader(f.playerStatus)
 			return
 		}
+		origin := srv.URL
+		if f.captionOrigin != "" {
+			origin = f.captionOrigin
+		}
 		track := func(lang string) map[string]any {
 			return map[string]any{
-				"baseUrl":      srv.URL + "/api/timedtext?lang=" + lang + f.captionQuery + "&fmt=srv3",
+				"baseUrl":      origin + "/api/timedtext?lang=" + lang + f.captionQuery + "&fmt=srv3",
 				"languageCode": lang,
 				"kind":         "asr",
 			}
@@ -218,16 +228,33 @@ func TestFetchHTTPErrors(t *testing.T) {
 }
 
 func TestFetchRefusesTracksThatNeedAPOToken(t *testing.T) {
-	yt := &fakeYouTube{captionQuery: "&exp=xpe"}
+	// yt-dlp treats exp=xpe and exp=xpv as needing a PO token for subtitles.
+	for _, query := range []string{"&exp=xpe", "&exp=xpv", "&exp=xpo&exp=xpv"} {
+		t.Run(query, func(t *testing.T) {
+			yt := &fakeYouTube{captionQuery: query}
 
-	_, _, err := fetchEnglish(t, yt)
+			_, _, err := fetchEnglish(t, yt)
 
-	var poToken *ErrPoTokenRequired
-	if !errors.As(err, &poToken) {
-		t.Fatalf("expected *ErrPoTokenRequired, got %T: %v", err, err)
+			var poToken *ErrPoTokenRequired
+			if !errors.As(err, &poToken) {
+				t.Fatalf("expected *ErrPoTokenRequired, got %T: %v", err, err)
+			}
+			if hits := yt.captionHits.Load(); hits != 0 {
+				t.Errorf("caption endpoint was requested %d times; a PO-token track must not be downloaded", hits)
+			}
+		})
 	}
-	if hits := yt.captionHits.Load(); hits != 0 {
-		t.Errorf("caption endpoint was requested %d times; a PO-token track must not be downloaded", hits)
+}
+
+func TestFetchDownloadsTracksWhoseExperimentNeedsNoPOToken(t *testing.T) {
+	// xpo is what YouTube serves today; xpevil only looks like xpe.
+	for _, query := range []string{"&exp=xpo", "&exp=xpevil"} {
+		t.Run(query, func(t *testing.T) {
+			_, lines, err := fetchEnglish(t, &fakeYouTube{captionQuery: query})
+			if err != nil || len(lines) == 0 {
+				t.Fatalf("expected the transcript, got %d lines, err %v", len(lines), err)
+			}
+		})
 	}
 }
 

@@ -4,9 +4,11 @@ package stats
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,16 +41,16 @@ func DefaultPath() (string, error) {
 }
 
 // Append adds e to the history at path, creating the file and its directory
-// if needed.
+// if needed. Both are private to the user: the history is a viewing record.
 func Append(path string, e Entry) error {
 	line, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("failed to encode history entry: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("failed to create history directory: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to open history: %w", err)
 	}
@@ -59,30 +61,38 @@ func Append(path string, e Entry) error {
 	return f.Close()
 }
 
-// Load reads the history at path. A missing file is an empty history.
-func Load(path string) ([]Entry, error) {
+// Load reads the history at path. A missing file is an empty history. Lines
+// that are not valid entries, such as a write cut short by a full disk, are
+// skipped and counted, so one bad line never hides the rest.
+func Load(path string) (entries []Entry, skipped int, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to open history: %w", err)
+		return nil, 0, fmt.Errorf("failed to open history: %w", err)
 	}
 	defer f.Close()
 
-	var entries []Entry
-	scanner := bufio.NewScanner(f)
-	for n := 1; scanner.Scan(); n++ {
-		var e Entry
-		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", path, n, err)
+	// bufio.Reader rather than Scanner, which fails on lines over 64 KiB.
+	r := bufio.NewReader(f)
+	for {
+		line, readErr := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var e Entry
+			if json.Unmarshal(line, &e) == nil {
+				entries = append(entries, e)
+			} else {
+				skipped++
+			}
 		}
-		entries = append(entries, e)
+		if readErr == io.EOF {
+			return entries, skipped, nil
+		}
+		if readErr != nil {
+			return nil, 0, fmt.Errorf("failed to read history: %w", readErr)
+		}
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read history: %w", err)
-	}
-	return entries, nil
 }
 
 // Summarize totals the last 7 days, the last 30 days and all time as of now.
