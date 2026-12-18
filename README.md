@@ -19,7 +19,7 @@ Quote the URL in zsh: an unquoted `?` is a glob and the shell refuses the comman
 Linux and macOS:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/conormkelly/yts-cli/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/conormkelly/yts-cli/main/install.sh | bash
 ```
 
 Windows:
@@ -28,7 +28,13 @@ Windows:
 irm https://raw.githubusercontent.com/conormkelly/yts-cli/main/install.ps1 | iex
 ```
 
-The script checks the download against the release's checksums, installs it into `/usr/local/bin`, and asks for your password if it needs sudo. Run it again to upgrade.
+The script checks the download against the release's checksums and installs `yts` into `~/.local/bin`, which needs no sudo. If that directory isn't on your PATH yet, it prints the line to add. Run it again to upgrade.
+
+To install somewhere else, set `YTS_INSTALL_DIR`. For a directory you can't write to, such as `/usr/local/bin`, run it from a terminal so sudo can ask for your password:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/conormkelly/yts-cli/main/install.sh | YTS_INSTALL_DIR=/usr/local/bin bash
+```
 
 Release archives also carry a signed build provenance attestation, which you can check with the GitHub CLI: `gh attestation verify yts_darwin_arm64.tar.gz --repo conormkelly/yts-cli`.
 
@@ -43,7 +49,7 @@ make build    # writes bin/yts
 make install  # optional: installs into your Go bin directory
 ```
 
-The Go bin directory is usually `~/go/bin`. If it comes before `/usr/local/bin` in your `PATH`, this copy hides any version the script installed.
+The Go bin directory is usually `~/go/bin`. If it comes before the script's install directory (`~/.local/bin` by default) in your `PATH`, this copy hides any version the script installed.
 
 ## Usage
 

@@ -3,47 +3,36 @@
 # YTS CLI installer for Unix-like systems
 set -euo pipefail
 
-# Configuration
+# Configuration. The default is a directory the user owns, so no sudo is
+# needed; YTS_INSTALL_DIR picks another, such as /usr/local/bin.
 GITHUB_REPO="conormkelly/yts-cli"
-INSTALL_DIR="/usr/local/bin"
+INSTALL_DIR="${YTS_INSTALL_DIR:-$HOME/.local/bin}"
+INSTALL_DIR="${INSTALL_DIR%/}"
 
 # HTTPS only, TLS 1.2 or later, and fail on HTTP errors instead of saving
 # an error page as if it were the download.
 CURL=(curl -fsSL --proto '=https' --tlsv1.2 --retry 3)
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-# Print error message and exit
-error() {
-    echo -e "${RED}Error: $1${NC}" >&2
-    exit 1
+# Print $3 in color $2 on file descriptor $1. Color only reaches a
+# terminal, and NO_COLOR (https://no-color.org) turns it off.
+say() {
+    if [ -z "${NO_COLOR:-}" ] && [ -t "$1" ]; then
+        printf '\033[%sm%s\033[0m\n' "$2" "$3" >&"$1"
+    else
+        printf '%s\n' "$3" >&"$1"
+    fi
 }
 
-# Print warning message
-warn() {
-    echo -e "${YELLOW}Warning: $1${NC}" >&2
-}
-
-# Print info message
-info() {
-    echo -e "${BLUE}$1${NC}"
-}
-
-# Print success message
-success() {
-    echo -e "${GREEN}$1${NC}"
-}
+error() { say 2 '0;31' "Error: $1"; exit 1; }
+warn() { say 2 '1;33' "Warning: $1"; }
+info() { say 1 '0;34' "$1"; }
+success() { say 1 '0;32' "$1"; }
 
 # Check for required commands
 check_dependencies() {
     local missing_deps=()
     
-    for cmd in curl tar chmod mkdir; do
+    for cmd in curl tar chmod mkdir mv; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             missing_deps+=("$cmd")
         fi
@@ -54,19 +43,12 @@ check_dependencies() {
     fi
 }
 
-# Check if we have sudo access (if needed)
-check_sudo_access() {
-    if [ "$EUID" -eq 0 ]; then
-        return 0  # Already root
-    fi
-    
-    if command -v sudo >/dev/null 2>&1; then
-        if sudo -v >/dev/null 2>&1; then
-            return 0  # Has sudo access
-        fi
-    fi
-    
-    return 1  # No sudo access
+# Succeed if sudo can run here: cached credentials, or a terminal it can
+# prompt on. Under curl | bash stdin is the script, so sudo asks on /dev/tty.
+can_sudo() {
+    command -v sudo >/dev/null 2>&1 || return 1
+    sudo -n true 2>/dev/null && return 0
+    { : </dev/tty; } 2>/dev/null && sudo -v
 }
 
 # Function to detect OS and architecture
@@ -103,19 +85,21 @@ detect_platform() {
     info "Detected platform: ${PLATFORM}"
 }
 
-# Function to get latest release version
+# Function to get latest release version. releases/latest redirects to
+# the newest tag's page, which avoids the GitHub API's rate limit.
 get_latest_version() {
     info "Fetching latest release information..."
     
-    local latest_release
-    if ! latest_release=$("${CURL[@]}" "https://api.github.com/repos/${GITHUB_REPO}/releases/latest"); then
+    local url
+    if ! url=$("${CURL[@]}" -o /dev/null -w '%{url_effective}' "https://github.com/${GITHUB_REPO}/releases/latest"); then
         error "Failed to fetch latest release information"
     fi
     
-    VERSION=$(echo "${latest_release}" | grep -o '"tag_name": "[^"]*' | cut -d'"' -f4)
-    if [ -z "${VERSION}" ]; then
-        error "Failed to determine latest version"
-    fi
+    VERSION="${url##*/}"
+    case "${VERSION}" in
+        v[0-9]*) ;;
+        *) error "Failed to determine latest version from ${url}" ;;
+    esac
     
     info "Latest version: ${VERSION}"
 }
@@ -176,44 +160,76 @@ download_release() {
 # Function to install the binary
 install_binary() {
     info "Installing to ${INSTALL_DIR}..."
-    
-    # Ensure install directory exists
-    if [ ! -d "${INSTALL_DIR}" ]; then
-        if ! mkdir -p "${INSTALL_DIR}"; then
-            if ! sudo mkdir -p "${INSTALL_DIR}"; then
-                error "Failed to create installation directory"
-            fi
+
+    # Without write access, use sudo only if the user can answer its prompt
+    local run=()
+    if ! mkdir -p "${INSTALL_DIR}" 2>/dev/null || [ ! -w "${INSTALL_DIR}" ]; then
+        if [ "$(id -u)" -ne 0 ] && can_sudo; then
+            run=(sudo)
+            "${run[@]}" mkdir -p "${INSTALL_DIR}"
+        else
+            error "Can't write to ${INSTALL_DIR}. Run this from a terminal so sudo can ask for your password, or set YTS_INSTALL_DIR to a directory you own."
         fi
     fi
-    
-    # Copy binary and set permissions
-    if [ -w "${INSTALL_DIR}" ]; then
-        cp "${TMP_DIR}/yts" "${INSTALL_DIR}/"
-        chmod +x "${INSTALL_DIR}/yts"
-    else
-        if ! check_sudo_access; then
-            error "Installation requires sudo access to ${INSTALL_DIR}"
-        fi
-        sudo cp "${TMP_DIR}/yts" "${INSTALL_DIR}/"
-        sudo chmod +x "${INSTALL_DIR}/yts"
-    fi
+
+    # Copy beside the target, then rename over it: replacing a running
+    # binary in place fails on Linux, and a rename is never half-written.
+    local tmp="${INSTALL_DIR}/.yts.tmp.$$"
+    "${run[@]+"${run[@]}"}" cp "${TMP_DIR}/yts" "${tmp}"
+    "${run[@]+"${run[@]}"}" chmod 0755 "${tmp}"
+    "${run[@]+"${run[@]}"}" mv -f "${tmp}" "${INSTALL_DIR}/yts"
+}
+
+# Print the line that puts INSTALL_DIR on PATH for the user's shell
+path_hint() {
+    case "$(basename "${SHELL:-}")" in
+        zsh)  echo "  echo 'export PATH=\"${INSTALL_DIR}:\$PATH\"' >> ~/.zshrc" ;;
+        # Terminal.app starts bash as a login shell, which reads .bash_profile
+        bash) if [ "${OS}" = darwin ]; then rc=.bash_profile; else rc=.bashrc; fi
+              echo "  echo 'export PATH=\"${INSTALL_DIR}:\$PATH\"' >> ~/${rc}" ;;
+        fish) echo "  fish_add_path $(printf '%q' "${INSTALL_DIR}")" ;;
+        *)    echo "  add ${INSTALL_DIR} to PATH in your shell's startup file" ;;
+    esac
 }
 
 # Function to verify installation
 verify_installation() {
-    if ! command -v yts >/dev/null 2>&1; then
-        warn "Installation completed, but 'yts' is not in PATH"
-        echo "Add ${INSTALL_DIR} to your PATH or restart your terminal"
-    else
-        success "YTS CLI has been installed successfully!"
-        echo "Run 'yts --help' to get started"
+    success "Installed yts ${VERSION} to ${INSTALL_DIR}/yts"
+
+    case ":${PATH}:" in
+        *":${INSTALL_DIR}:"* | *":${INSTALL_DIR}/:"*) ;;
+        *)
+            warn "${INSTALL_DIR} is not on your PATH. Add it, then open a new terminal:"
+            path_hint
+            return
+            ;;
+    esac
+
+    # Another copy earlier on PATH would run instead of this one
+    hash -r
+    local found
+    found=$(command -v yts || true)
+    if [ -n "${found}" ] && [ "${found}" != "${INSTALL_DIR}/yts" ]; then
+        warn "Another yts at ${found} comes first on your PATH, so it runs instead. Remove it with:"
+        if [ -w "$(dirname "${found}")" ]; then
+            echo "  rm $(printf '%q' "${found}")"
+        else
+            echo "  sudo rm $(printf '%q' "${found}")"
+        fi
+        return
     fi
+
+    echo "Run 'yts --help' to get started"
 }
 
 # Main installation flow
 main() {
     info "Installing YTS CLI..."
     
+    case "${INSTALL_DIR}" in
+        /*) ;;
+        *) error "YTS_INSTALL_DIR must be an absolute path, got '${INSTALL_DIR}'" ;;
+    esac
     check_dependencies
     detect_platform
     get_latest_version
