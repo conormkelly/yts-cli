@@ -2,6 +2,9 @@
 
 $ErrorActionPreference = 'Stop'
 
+# Windows PowerShell 5.1 may not offer TLS 1.2 by default, and GitHub requires it.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
 # Configuration
 $GithubRepo = "conormkelly/yts-cli"
 $BinaryName = "yts.exe"
@@ -17,7 +20,7 @@ function Write-ColorOutput($ForegroundColor, $Message) {
 function Get-Architecture {
     $arch = [System.Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE")
     switch ($arch) {
-        "AMD64" { return "x86_64" }
+        "AMD64" { return "amd64" }
         "ARM64" { return "arm64" }
         default {
             Write-ColorOutput "Red" "Unsupported architecture: $arch"
@@ -70,23 +73,33 @@ function Install-YTS {
         Push-Location $tmpDir
         
         # Download binary
-        $assetName = "yts_Windows_$arch.zip"
-        $asset = $release.Assets | Where-Object { $_.name -eq $assetName }
+        $assetName = "yts_windows_$arch.zip"
+        $asset = $release.Assets | Where-Object { $_.name -ceq $assetName }
+        $checksums = $release.Assets | Where-Object { $_.name -ceq "checksums.txt" }
         
-        if (-not $asset) {
+        if (-not $asset -or -not $checksums) {
             Write-ColorOutput "Red" "No release found for Windows $arch"
             exit 1
         }
         
         Write-Output "Downloading $assetName..."
         $progressPreference = 'silentlyContinue'
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "yts.zip"
+        Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile "yts.zip"
+        Invoke-WebRequest -UseBasicParsing -Uri $checksums.browser_download_url -OutFile "checksums.txt"
         $progressPreference = 'Continue'
         
-        # Verify download
-        if (-not (Test-Path "yts.zip")) {
-            throw "Download failed"
+        # Refuse to install anything that doesn't match the release's checksums
+        $expected = Get-Content "checksums.txt" |
+            ForEach-Object { $hash, $name = $_ -split '\s+', 2; if ($name -ceq $assetName) { $hash } } |
+            Select-Object -First 1
+        if (-not $expected) {
+            throw "No checksum listed for $assetName"
         }
+        $actual = (Get-FileHash -Algorithm SHA256 -Path "yts.zip").Hash
+        if ($actual -ne $expected) {
+            throw "Checksum mismatch for ${assetName}: expected $expected, got $actual"
+        }
+        Write-Output "Checksum verified"
         
         # Extract binary
         Write-Output "Extracting..."
@@ -101,15 +114,23 @@ function Install-YTS {
         Write-Output "Installing to $InstallDir..."
         Copy-Item -Force -Path $BinaryName -Destination "$InstallDir\$BinaryName"
         
-        # Update PATH
-        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-        if ($userPath -notlike "*$InstallDir*") {
-            Write-Output "Updating PATH..."
-            [Environment]::SetEnvironmentVariable(
-                "Path",
-                "$userPath;$InstallDir",
-                "User"
-            )
+        # Update PATH. Read and write the registry directly: the Environment
+        # class expands %VAR% entries and saves PATH as REG_SZ, which would
+        # permanently flatten every variable reference in the user's PATH.
+        $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+        try {
+            $userPath = [string]$envKey.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $entries = @($userPath -split ';' | Where-Object { $_ })
+            if ($entries -notcontains $InstallDir) {
+                Write-Output "Updating PATH..."
+                $envKey.SetValue("Path", (($entries + $InstallDir) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+                # Setting any user variable through the Environment class
+                # broadcasts the change, so new terminals see the new PATH.
+                [Environment]::SetEnvironmentVariable("YTS_INSTALLER_REFRESH", "1", "User")
+                [Environment]::SetEnvironmentVariable("YTS_INSTALLER_REFRESH", $null, "User")
+            }
+        } finally {
+            $envKey.Close()
         }
         
         Write-ColorOutput "Green" "YTS CLI $version has been installed successfully!"

@@ -5,8 +5,11 @@ set -euo pipefail
 
 # Configuration
 GITHUB_REPO="conormkelly/yts-cli"
-BINARY_NAME="yts"
 INSTALL_DIR="/usr/local/bin"
+
+# HTTPS only, TLS 1.2 or later, and fail on HTTP errors instead of saving
+# an error page as if it were the download.
+CURL=(curl -fsSL --proto '=https' --tlsv1.2 --retry 3)
 
 # Colors for output
 RED='\033[0;31m'
@@ -105,7 +108,7 @@ get_latest_version() {
     info "Fetching latest release information..."
     
     local latest_release
-    if ! latest_release=$(curl -sL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest"); then
+    if ! latest_release=$("${CURL[@]}" "https://api.github.com/repos/${GITHUB_REPO}/releases/latest"); then
         error "Failed to fetch latest release information"
     fi
     
@@ -128,17 +131,44 @@ setup_temp_dir() {
     trap 'rm -rf "${TMP_DIR}"' EXIT
 }
 
+# Print the SHA-256 of a file with whichever tool the system has
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        error "Need sha256sum or shasum to verify the download"
+    fi
+}
+
 # Function to download and verify release
 download_release() {
-    local download_url="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/yts_${OS}_${ARCH}.tar.gz"
-    info "Downloading from: ${download_url}"
+    local archive="yts_${OS}_${ARCH}.tar.gz"
+    local base_url="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}"
+    info "Downloading from: ${base_url}/${archive}"
     
-    if ! curl -sL --retry 3 "${download_url}" -o "${TMP_DIR}/yts.tar.gz"; then
+    if ! "${CURL[@]}" "${base_url}/${archive}" -o "${TMP_DIR}/${archive}"; then
         error "Failed to download release"
     fi
+    if ! "${CURL[@]}" "${base_url}/checksums.txt" -o "${TMP_DIR}/checksums.txt"; then
+        error "Failed to download checksums"
+    fi
+    
+    # Refuse to install anything that doesn't match the release's checksums
+    local expected actual
+    expected=$(awk -v f="${archive}" '$2 == f { print $1 }' "${TMP_DIR}/checksums.txt")
+    if [ -z "${expected}" ]; then
+        error "No checksum listed for ${archive}"
+    fi
+    actual=$(sha256_of "${TMP_DIR}/${archive}")
+    if [ "${expected}" != "${actual}" ]; then
+        error "Checksum mismatch for ${archive}: expected ${expected}, got ${actual}"
+    fi
+    info "Checksum verified"
     
     # Extract the archive
-    if ! tar xzf "${TMP_DIR}/yts.tar.gz" -C "${TMP_DIR}"; then
+    if ! tar xzf "${TMP_DIR}/${archive}" -C "${TMP_DIR}"; then
         error "Failed to extract archive"
     fi
 }
