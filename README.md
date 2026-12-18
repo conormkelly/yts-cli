@@ -34,7 +34,7 @@ Release archives also carry a signed build provenance attestation, which you can
 
 ### From source
 
-You need Go 1.23 or later.
+You need Go 1.26 or later.
 
 ```bash
 git clone https://github.com/conormkelly/yts-cli
